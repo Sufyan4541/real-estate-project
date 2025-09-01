@@ -4,7 +4,7 @@ import { getAuth } from "firebase/auth";
 
 // Your web app's Firebase configuration
 const firebaseConfig = {
-  abcapiKey: "AIzaSyBDpXuElgNk8PfvfhFZmSlFUV06RlcrJAU",
+  apiKey: "AIzaSyBDpXuElgNk8PfvfhFZmSlFUV06RlcrJAU",
   authDomain: "estatenexus-7116e.firebaseapp.com",
   projectId: "estatenexus-7116e",
   storageBucket: "estatenexus-7116e.firebasestorage.app",
