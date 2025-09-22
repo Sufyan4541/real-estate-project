@@ -1,59 +1,211 @@
 "use client";
 
-import React, { useState } from "react";
-import { useParams } from "next/navigation";
-import { propertyData } from "@/propertyData/DummyData";
+import React, { useState, useEffect } from "react";
+import { useParams, useRouter } from "next/navigation";
 import dynamic from "next/dynamic";
+import axios from "axios";
 
-// Dynamically import the Map component to prevent server-side rendering issues
-const Map = dynamic(() => import("@/app/components/Map"), {
-  ssr: false,
-});
+// Dynamically import Map to avoid SSR issues
+const Map = dynamic(() => import("@/app/components/Map"), { ssr: false });
 
 interface Review {
+  _id: string;
   rating: number;
-  text: string;
+  comment: string;
+  title?: string;
+  user: {
+    name: string;
+    avatar?: string;
+  };
+  createdAt: string;
+  isHelpful: number;
 }
 
 export default function Page() {
   const { id } = useParams();
-  const property = propertyData.find((p) => p.id === Number(id));
+  const router = useRouter();
+  const [property, setProperty] = useState<any>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
 
+  // Review states
   const [rating, setRating] = useState(0);
   const [hoverRating, setHoverRating] = useState(0);
   const [reviewText, setReviewText] = useState("");
-  const [submittedReviews, setSubmittedReviews] = useState<Review[]>([]);
-  const [message, setMessage] = useState<{
-    text: string;
-    type: "success" | "error" | "info" | null;
-  }>({ text: "", type: null });
+  const [reviewTitle, setReviewTitle] = useState("");
+  const [reviews, setReviews] = useState<Review[]>([]);
+  const [reviewLoading, setReviewLoading] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
+  const [averageRating, setAverageRating] = useState(0);
+  const [totalReviews, setTotalReviews] = useState(0);
+  const [userToken, setUserToken] = useState<string | null>(null);
+
+  const [message, setMessage] = useState<{ text: string; type: "success" | "error" | "info" | null }>({ text: "", type: null });
 
   const showMessage = (text: string, type: "success" | "error" | "info") => {
     setMessage({ text, type });
-    setTimeout(() => {
-      setMessage({ text: "", type: null });
-    }, 3000);
+    setTimeout(() => setMessage({ text: "", type: null }), 3000);
   };
 
-  const handleSubmit = () => {
-    if (!reviewText || rating === 0) {
+  // Check if user is logged in
+  useEffect(() => {
+    const token = localStorage.getItem("token");
+    setUserToken(token);
+  }, []);
+
+  // Fetch property from backend
+  useEffect(() => {
+    const fetchProperty = async () => {
+      if (!id) {
+        setError("No property ID provided");
+        setLoading(false);
+        return;
+      }
+
+      try {
+        const res = await fetch(`http://localhost:5000/api/properties/${id}`);
+        const data = await res.json();
+        
+        if (res.ok && data.success) {
+          setProperty(data.data.property);
+        } else {
+          setError(data.message || "Property not found");
+          setProperty(null);
+        }
+      } catch (error) {
+        console.error("Error fetching property:", error);
+        setError("Failed to load property");
+        setProperty(null);
+      } finally {
+        setLoading(false);
+      }
+    };
+
+    fetchProperty();
+  }, [id]);
+
+  // Fetch reviews for this property
+  useEffect(() => {
+    const fetchReviews = async () => {
+      if (!id) return;
+      
+      try {
+        setReviewLoading(true);
+        const response = await axios.get(`http://localhost:5000/api/reviews/property/${id}`);
+
+        if (response.data.success) {
+          setReviews(response.data.data.reviews || []);
+          setAverageRating(response.data.data.stats?.averageRating || 0);
+          setTotalReviews(response.data.data.stats?.totalReviews || response.data.data.reviews?.length || 0);
+        }
+      } catch (error: any) {
+        console.error("Error fetching reviews:", error);
+        if (error.response?.status !== 404) {
+          console.warn("Could not load reviews for this property");
+        }
+      } finally {
+        setReviewLoading(false);
+      }
+    };
+
+    fetchReviews();
+  }, [id]);
+
+  const handleSubmit = async () => {
+    if (!userToken) {
+      showMessage("Please login to leave a review.", "error");
+      return;
+    }
+
+    if (!reviewText.trim() || rating === 0) {
       showMessage("Please provide both a rating and a review.", "error");
       return;
     }
 
-    setSubmittedReviews([...submittedReviews, { rating, text: reviewText }]);
-    showMessage("Review submitted successfully!", "success");
+    if (reviewText.length < 10) {
+      showMessage("Review must be at least 10 characters long.", "error");
+      return;
+    }
 
-    setRating(0);
-    setHoverRating(0);
-    setReviewText("");
+    try {
+      setSubmitting(true);
+
+      const reviewData = {
+        rating,
+        comment: reviewText,
+        title: reviewTitle || undefined
+      };
+
+      const response = await axios.post(
+        `http://localhost:5000/api/reviews/property/${id}`,
+        reviewData,
+        {
+          headers: {
+            Authorization: `Bearer ${userToken}`,
+            "Content-Type": "application/json",
+          },
+        }
+      );
+
+      if (response.data.success) {
+        showMessage("Review submitted successfully!", "success");
+        
+        // Reset form
+        setRating(0);
+        setHoverRating(0);
+        setReviewText("");
+        setReviewTitle("");
+        
+        // Refresh reviews to get the new one from database
+        const updatedReviews = await axios.get(`http://localhost:5000/api/reviews/property/${id}`);
+        if (updatedReviews.data.success) {
+          setReviews(updatedReviews.data.data.reviews || []);
+          setAverageRating(updatedReviews.data.data.stats?.averageRating || 0);
+          setTotalReviews(updatedReviews.data.data.stats?.totalReviews || updatedReviews.data.data.reviews?.length || 0);
+        }
+      }
+    } catch (error: any) {
+      console.error("Error submitting review:", error);
+      
+      if (error.response?.status === 400) {
+        showMessage(error.response.data.message || "You have already reviewed this property or cannot review your own property.", "error");
+      } else if (error.response?.status === 401) {
+        showMessage("Please login to leave a review.", "error");
+      } else {
+        showMessage("Failed to submit review. Please try again.", "error");
+      }
+    } finally {
+      setSubmitting(false);
+    }
   };
 
-  if (!property) {
+  const formatDate = (dateString: string) => {
+    return new Date(dateString).toLocaleDateString("en-US", {
+      year: "numeric",
+      month: "long",
+      day: "numeric",
+    });
+  };
+
+  if (loading) {
     return (
-      <div className="flex min-h-screen items-center justify-center bg-gray-50 p-4">
-        <div className="text-center text-xl text-gray-700">
-          Property not found.
+      <div className="flex min-h-screen items-center justify-center bg-gray-50">
+        <p className="text-xl text-gray-700">Loading property...</p>
+      </div>
+    );
+  }
+
+  if (error || !property) {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-gray-50">
+        <div className="text-center">
+          <p className="text-xl text-gray-700">{error || "Property not found."}</p>
+          <button
+            onClick={() => router.push("/")}
+            className="mt-4 px-4 py-2 bg-blue-600 text-white rounded hover:bg-blue-700"
+          >
+            Back Home
+          </button>
         </div>
       </div>
     );
@@ -62,231 +214,208 @@ export default function Page() {
   return (
     <div className="min-h-screen bg-gray-50 p-6 sm:p-10">
       <div className="max-w-6xl mx-auto bg-white rounded-xl shadow-2xl overflow-hidden">
+        {/* Image */}
         <div className="relative h-64 sm:h-96 w-full">
           <img
-            src={property.image}
+            src={property.images?.[0]?.url || "/placeholder.jpg"}
             alt={property.title}
             className="w-full h-full object-cover"
           />
         </div>
 
         <div className="p-6 sm:p-8">
+          {/* Title + Price */}
           <div className="sm:flex sm:justify-between sm:items-baseline">
-            <h1 className="text-3xl sm:text-4xl font-extrabold text-gray-900 leading-tight">
-              {property.title}
-            </h1>
+            <h1 className="text-3xl sm:text-4xl font-extrabold text-gray-900">{property.title}</h1>
             <p className="mt-2 sm:mt-0 text-3xl font-bold text-blue-600">
-              ${property.price.toLocaleString()}
+              {property.currency || "$"} {property.price?.toLocaleString()}
             </p>
           </div>
 
-          <p className="mt-1 text-lg text-gray-600">{property.address}</p>
+          <p className="mt-1 text-lg text-gray-600">{property.address?.city}, {property.address?.state}</p>
 
+          {/* Features */}
           <div className="mt-6 flex flex-wrap gap-4 text-sm font-medium text-gray-700">
-            <span className="flex items-center gap-1">
-              <span className="text-blue-500">
-                <svg
-                  xmlns="http://www.w3.org/2000/svg"
-                  className="h-5 w-5"
-                  viewBox="0 0 20 20"
-                  fill="currentColor"
-                >
-                  <path d="M5 3a2 2 0 00-2 2v2a2 2 0 002 2h2a2 2 0 002-2V5a2 2 0 00-2-2H5zM5 11a2 2 0 00-2 2v2a2 2 0 002 2h2a2 2 0 002-2v-2a2 2 0 00-2-2H5zM11 5a2 2 0 012-2h2a2 2 0 012 2v2a2 2 0 01-2 2h-2a2 2 0 01-2-2V5zM11 13a2 2 0 012-2h2a2 2 0 012 2v2a2 2 0 01-2 2h-2a2 2 0 01-2-2v-2z" />
-                </svg>
-              </span>
-              {property.bedrooms} Beds
-            </span>
-            <span className="flex items-center gap-1">
-              <span className="text-blue-500">
-                <svg
-                  xmlns="http://www.w3.org/2000/svg"
-                  className="h-5 w-5"
-                  viewBox="0 0 20 20"
-                  fill="currentColor"
-                >
-                  <path
-                    fillRule="evenodd"
-                    d="M18 10a8 8 0 11-16 0 8 8 0 0116 0zm-7-4a1 1 0 11-2 0 1 1 0 012 0zM8 12a1 1 0 100 2h4a1 1 0 100-2H8z"
-                    clipRule="evenodd"
-                  />
-                </svg>
-              </span>
-              {property.bathrooms} Baths
-            </span>
-            <span className="flex items-center gap-1">
-              <span className="text-blue-500">
-                <svg
-                  xmlns="http://www.w3.org/2000/svg"
-                  className="h-5 w-5"
-                  viewBox="0 0 20 20"
-                  fill="currentColor"
-                >
-                  <path d="M5 4a1 1 0 00-1 1v10a1 1 0 001 1h10a1 1 0 001-1V5a1 1 0 00-1-1H5zM4 5a3 3 0 013-3h6a3 3 0 013 3v10a3 3 0 01-3 3H7a3 3 0 01-3-3V5z" />
-                </svg>
-              </span>
-              {property.sqft} sqft
-            </span>
-            <span className="flex items-center gap-1">
-              <span className="text-blue-500">
-                <svg
-                  xmlns="http://www.w3.org/2000/svg"
-                  className="h-5 w-5"
-                  viewBox="0 0 20 20"
-                  fill="currentColor"
-                >
-                  <path
-                    fillRule="evenodd"
-                    d="M10 18a8 8 0 100-16 8 8 0 000 16zM9 9a1 1 0 011-1h.01a1 1 0 110 2H10a1 1 0 01-1-1z"
-                    clipRule="evenodd"
-                  />
-                </svg>
-              </span>
-              {property.type}
-            </span>
+            <span>{property.features?.bedrooms || 0} Beds</span>
+            <span>{property.features?.bathrooms || 0} Baths</span>
+            <span>{property.features?.sqft || property.features?.area || 0} sqft</span>
+            <span>{property.type}</span>
           </div>
 
+          {/* Description */}
           <div className="mt-8">
-            <h2 className="text-2xl font-bold text-gray-900 mb-4">
-              Description
-            </h2>
-            <p className="text-gray-700 leading-relaxed">
-              {property.description}
-            </p>
+            <h2 className="text-2xl font-bold text-gray-900 mb-4">Description</h2>
+            <p className="text-gray-700">{property.description}</p>
           </div>
 
-          {/* Only render the Amenities section if amenities exist */}
-          {property.amenities && property.amenities.length > 0 && (
+          {/* Map */}
+          {property.location?.coordinates && (
             <div className="mt-8">
-              <h2 className="text-2xl font-bold text-gray-900 mb-4">
-                Amenities
-              </h2>
-              <ul className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 text-gray-700">
-                {property.amenities.map((amenity, index) => (
-                  <li key={index} className="flex items-center gap-2">
-                    <span className="text-green-500">
-                      <svg
-                        xmlns="http://www.w3.org/2000/svg"
-                        className="h-5 w-5"
-                        viewBox="0 0 20 20"
-                        fill="currentColor"
-                      >
-                        <path
-                          fillRule="evenodd"
-                          d="M16.707 5.293a1 1 0 010 1.414l-8 8a1 1 0 01-1.414 0l-4-4a1 1 0 011.414-1.414L8 12.586l7.293-7.293a1 1 0 011.414 0z"
-                          clipRule="evenodd"
-                        />
-                      </svg>
-                    </span>
-                    {amenity}
-                  </li>
-                ))}
-              </ul>
+              <h2 className="text-2xl font-bold text-gray-900 mb-4">Location</h2>
+              <div className="w-full rounded-lg shadow-lg overflow-hidden h-96">
+                <Map
+                  lat={property.location.coordinates[1]}
+                  lng={property.location.coordinates[0]}
+                />
+              </div>
             </div>
           )}
 
-          {/* Map section added here */}
+          {/* Reviews Section */}
           <div className="mt-8">
-            <h2 className="text-2xl font-bold text-gray-900 mb-4">Location</h2>
-            <div className="w-full rounded-lg shadow-lg overflow-hidden h-96">
-              <Map lat={property.latitude} lng={property.longitude} />
-            </div>
-          </div>
-
-          {/* Review and Rating Section */}
-          <div className="mt-8 p-6 bg-gray-50 rounded-lg border border-gray-200">
-            <h3 className="text-xl font-bold text-gray-900 mb-4">
-              Leave a Review
-            </h3>
-
-            <div className="flex justify-start gap-1 text-2xl mb-4 cursor-pointer">
-              {[...Array(5)].map((_, i) => {
-                const starValue = i + 1;
-                return (
-                  <span
-                    key={i}
-                    onClick={() => setRating(starValue)}
-                    onMouseEnter={() => setHoverRating(starValue)}
-                    onMouseLeave={() => setHoverRating(0)}
-                    className={`transition-colors duration-200 ${
-                      starValue <= (hoverRating || rating)
-                        ? "text-yellow-400"
-                        : "text-gray-300"
-                    }`}
-                  >
-                    ★
-                  </span>
-                );
-              })}
-            </div>
-
-            <textarea
-              className="w-full p-3 text-sm border border-gray-300 rounded-lg resize-y min-h-[80px] mb-4 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-transparent transition"
-              placeholder="Write your review..."
-              value={reviewText}
-              onChange={(e) => setReviewText(e.target.value)}
-            />
-
-            <button
-              className="w-full bg-blue-600 text-white font-semibold py-3 px-4 rounded-lg shadow-md hover:bg-blue-700 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-blue-500 transition"
-              onClick={handleSubmit}
-            >
-              Submit Review
-            </button>
-
-            <div className="mt-6 space-y-4">
-              <h4 className="text-lg font-semibold text-gray-800">
-                Reviews ({submittedReviews.length})
-              </h4>
-              {submittedReviews.map((review, idx) => (
-                <div
-                  key={idx}
-                  className="bg-white p-4 rounded-lg border border-gray-200 shadow-sm"
-                >
-                  <div className="flex items-center text-lg">
-                    <span className="text-yellow-400">
-                      {"★".repeat(review.rating)}
-                    </span>
-                    <span className="text-gray-300">
-                      {"★".repeat(5 - review.rating)}
-                    </span>
+            {/* Reviews Summary */}
+            <div className="mb-8">
+              <h2 className="text-2xl font-bold text-gray-900 mb-4">Reviews</h2>
+              {totalReviews > 0 && (
+                <div className="flex items-center gap-4 mb-6">
+                  <div className="flex items-center">
+                    <span className="text-3xl font-bold text-gray-900">{averageRating.toFixed(1)}</span>
+                    <div className="ml-2 flex text-yellow-400 text-xl">
+                      {[...Array(5)].map((_, i) => (
+                        <span
+                          key={i}
+                          className={i < Math.round(averageRating) ? "text-yellow-400" : "text-gray-300"}
+                        >
+                          ★
+                        </span>
+                      ))}
+                    </div>
                   </div>
-                  <div className="mt-2 text-sm text-gray-700">
-                    {review.text}
-                  </div>
+                  <span className="text-gray-600">({totalReviews} reviews)</span>
                 </div>
-              ))}
-              {submittedReviews.length === 0 && (
-                <p className="text-gray-500 text-center text-sm">
-                  No reviews yet.
-                </p>
               )}
             </div>
-          </div>
 
-          <div className="mt-10 text-center">
-            <button
-              onClick={() =>
-                showMessage("Contact agent functionality coming soon!", "info")
-              }
-              className="px-8 py-4 font-bold text-lg rounded-full bg-blue-600 text-white shadow-lg hover:bg-blue-700 focus:outline-none focus:ring-4 focus:ring-blue-500 focus:ring-opacity-50 transition"
-            >
-              Contact Agent
-            </button>
+            {/* Add Review Form */}
+            {userToken ? (
+              <div className="p-6 bg-gray-50 rounded-lg border border-gray-200 mb-8">
+                <h3 className="text-xl font-bold text-gray-900 mb-4">Leave a Review</h3>
+
+                {/* Title Input */}
+                <input
+                  type="text"
+                  className="w-full p-3 text-sm border border-gray-300 rounded-lg mb-4 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                  placeholder="Review title (optional)"
+                  value={reviewTitle}
+                  onChange={(e) => setReviewTitle(e.target.value)}
+                  maxLength={100}
+                />
+
+                {/* Stars */}
+                <div className="flex items-center gap-2 mb-4">
+                  <span className="text-sm font-medium text-gray-700">Rating:</span>
+                  <div className="flex gap-1 text-2xl cursor-pointer">
+                    {[...Array(5)].map((_, i) => {
+                      const starValue = i + 1;
+                      return (
+                        <span
+                          key={i}
+                          onClick={() => setRating(starValue)}
+                          onMouseEnter={() => setHoverRating(starValue)}
+                          onMouseLeave={() => setHoverRating(0)}
+                          className={starValue <= (hoverRating || rating) ? "text-yellow-400" : "text-gray-300"}
+                        >
+                          ★
+                        </span>
+                      );
+                    })}
+                  </div>
+                  <span className="text-sm text-gray-500 ml-2">
+                    {rating > 0 && `${rating}/5 stars`}
+                  </span>
+                </div>
+
+                {/* Textarea */}
+                <textarea
+                  className="w-full p-3 text-sm border border-gray-300 rounded-lg mb-4 focus:outline-none focus:ring-2 focus:ring-blue-500 min-h-[100px]"
+                  placeholder="Write your detailed review (minimum 10 characters)..."
+                  value={reviewText}
+                  onChange={(e) => setReviewText(e.target.value)}
+                  maxLength={1000}
+                />
+
+                <div className="flex justify-between items-center">
+                  <span className="text-xs text-gray-500">
+                    {reviewText.length}/1000 characters
+                  </span>
+                  
+                  <button
+                    className="bg-blue-600 text-white font-semibold py-3 px-6 rounded-lg hover:bg-blue-700 transition disabled:opacity-50"
+                    onClick={handleSubmit}
+                    disabled={submitting || !reviewText.trim() || rating === 0}
+                  >
+                    {submitting ? "Submitting..." : "Submit Review"}
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <div className="bg-blue-50 border border-blue-200 rounded-lg p-4 mb-8">
+                <p className="text-blue-800 text-center">
+                  Please <a href="/login" className="underline font-semibold">login</a> to leave a review.
+                </p>
+              </div>
+            )}
+
+            {/* Reviews List */}
+            <div className="space-y-6">
+              {reviewLoading ? (
+                <div className="text-center py-8">
+                  <p className="text-gray-500">Loading reviews...</p>
+                </div>
+              ) : reviews.length === 0 ? (
+                <div className="text-center py-8">
+                  <p className="text-gray-500">No reviews yet. Be the first to review this property!</p>
+                </div>
+              ) : (
+                reviews.map((review) => (
+                  <div
+                    key={review._id}
+                    className="bg-white border border-gray-200 rounded-lg p-6 shadow-sm"
+                  >
+                    <div className="flex items-start justify-between mb-3">
+                      <div className="flex items-center gap-3">
+                        <div className="w-10 h-10 bg-blue-600 rounded-full flex items-center justify-center text-white font-semibold">
+                          {review.user.name.charAt(0).toUpperCase()}
+                        </div>
+                        <div>
+                          <h4 className="font-semibold text-gray-900">{review.user.name}</h4>
+                          <div className="flex items-center gap-2">
+                            <div className="flex text-yellow-400 text-sm">
+                              {[...Array(5)].map((_, i) => (
+                                <span
+                                  key={i}
+                                  className={i < review.rating ? "text-yellow-400" : "text-gray-300"}
+                                >
+                                  ★
+                                </span>
+                              ))}
+                            </div>
+                            <span className="text-xs text-gray-500">
+                              {formatDate(review.createdAt)}
+                            </span>
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+
+                    {review.title && (
+                      <h5 className="font-medium text-gray-900 mb-2">{review.title}</h5>
+                    )}
+                    
+                    <p className="text-gray-700">{review.comment}</p>
+                  </div>
+                ))
+              )}
+            </div>
           </div>
         </div>
       </div>
 
-      {/* Message Box */}
+      {/* Toast Message */}
       {message.text && (
         <div
-          className={`fixed bottom-4 left-1/2 -translate-x-1/2 px-6 py-3 rounded-full text-white shadow-lg z-50 transition-all duration-300
-          ${
-            message.type === "success"
-              ? "bg-green-500"
-              : message.type === "error"
-              ? "bg-red-500"
-              : "bg-blue-500"
-          }`}
+          className={`fixed bottom-4 left-1/2 -translate-x-1/2 px-6 py-3 rounded-full text-white shadow-lg z-50 transition
+          ${message.type === "success" ? "bg-green-500" : message.type === "error" ? "bg-red-500" : "bg-blue-500"}`}
         >
           {message.text}
         </div>
@@ -294,3 +423,5 @@ export default function Page() {
     </div>
   );
 }
+
+

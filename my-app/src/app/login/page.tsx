@@ -1,13 +1,13 @@
 "use client";
 
 import React, { useState, ChangeEvent, FormEvent } from "react";
+import { useRouter } from "next/navigation";
+import api from "../../lib/api";
 
 export default function Page() {
   const [form, setForm] = useState({ username: "", password: "" });
-  const [errors, setErrors] = useState<{
-    username?: string;
-    password?: string;
-  }>({});
+  const [errors, setErrors] = useState<{ username?: string; password?: string }>({});
+  const router = useRouter();
 
   const handleChange = (e: ChangeEvent<HTMLInputElement>) => {
     setForm({ ...form, [e.target.name]: e.target.value });
@@ -16,7 +16,7 @@ export default function Page() {
   const validate = () => {
     const newErrors: { username?: string; password?: string } = {};
     if (!form.username.trim()) {
-      newErrors.username = "Username is required";
+      newErrors.username = "Email is required";
     }
     if (!form.password) {
       newErrors.password = "Password is required";
@@ -26,16 +26,36 @@ export default function Page() {
     return newErrors;
   };
 
-  const handleLogin = (e: FormEvent<HTMLFormElement>) => {
+  const handleLogin = async (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
     const validationErrors = validate();
 
     if (Object.keys(validationErrors).length > 0) {
       setErrors(validationErrors);
-    } else {
-      setErrors({});
-      console.log(`Attempting to log in as: ${form.username}`);
-      alert(`Logging in as ${form.username}`);
+      return;
+    }
+
+    try {
+     const res = await api.post("/auth/login", {
+  email: form.username,  // 🔹 backend expects this key
+  password: form.password,
+});
+
+
+      const token = res.data?.data?.token;
+      const user = res.data?.data?.user;
+
+      if (token) {
+        localStorage.setItem("token", token);
+        localStorage.setItem("user", JSON.stringify(user));
+        alert("Login successful!");
+        router.push("/"); // redirect after login
+      } else {
+        alert("No token received from backend");
+      }
+    } catch (err: any) {
+      console.error(err);
+      alert(err.response?.data?.message || "Login failed");
     }
   };
 
@@ -47,16 +67,13 @@ export default function Page() {
         </h2>
         <form onSubmit={handleLogin} noValidate>
           <div className="mb-4">
-            <label
-              className="block text-sm font-medium text-gray-700 mb-2"
-              htmlFor="username"
-            >
-              Username
+            <label className="block text-sm font-medium text-gray-700 mb-2" htmlFor="username">
+              Email
             </label>
             <input
               id="username"
               name="username"
-              type="text"
+              type="email"
               value={form.username}
               onChange={handleChange}
               className="w-full p-3 border border-gray-300 rounded-lg shadow-sm focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:border-transparent transition"
@@ -67,10 +84,7 @@ export default function Page() {
           </div>
 
           <div className="mb-6">
-            <label
-              className="block text-sm font-medium text-gray-700 mb-2"
-              htmlFor="password"
-            >
+            <label className="block text-sm font-medium text-gray-700 mb-2" htmlFor="password">
               Password
             </label>
             <input
